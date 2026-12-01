@@ -42,6 +42,59 @@ app = Flask(__name__)
 # Strong random secret key (set for production). Keep this private.
 app.secret_key = os.environ.get("SECRET_KEY", "9fe42eef27a6bfbbd6764513ed4d5b10ec0e2b4e803984c917b3d89cd8960016")
 
+# Print-ready full L&D report (user saves as PDF from the browser print dialog).
+_FULL_REPORT_HTML = """<!doctype html><html><head><meta charset="utf-8">
+<title>SAFC L&D Full Report</title>
+<style>
+ *{box-sizing:border-box} body{font-family:Arial,Helvetica,sans-serif;color:#1a2430;margin:0;padding:24px;font-size:12px}
+ h1{font-size:20px;margin:0 0 2px;color:#12284B} .sub{color:#667;margin:0 0 16px;font-size:12px}
+ h2{font-size:14px;margin:22px 0 8px;color:#12284B;border-bottom:2px solid #12284B;padding-bottom:3px}
+ table{width:100%;border-collapse:collapse;margin-bottom:10px} th,td{border:1px solid #cdd7e1;padding:5px 7px;text-align:left}
+ th{background:#12284B;color:#fff;font-size:11px} td{font-size:11px}
+ tr:nth-child(even) td{background:#f6f9fc}
+ .sumgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-bottom:8px}
+ .scard{border:1px solid #cdd7e1;border-radius:8px;padding:8px 10px} .scard .n{font-size:18px;font-weight:800;color:#12284B}
+ .scard .l{font-size:10px;color:#667;text-transform:uppercase;letter-spacing:.3px}
+ .pass{color:#0a7d4f;font-weight:700} .fail{color:#c0392b;font-weight:700}
+ .btnbar{margin-bottom:14px} .btnbar button{background:#12284B;color:#fff;border:none;border-radius:8px;padding:8px 16px;font-size:13px;cursor:pointer}
+ @media print{.btnbar{display:none} body{padding:0}}
+</style></head><body>
+<div class="btnbar"><button onclick="window.print()">🖨 Save as PDF / Print</button></div>
+<h1>Mr. Golisoda — L&D Full Report</h1>
+<p class="sub">South Asian Foods Corporation · generated {{ now }}</p>
+
+<h2>Summary</h2>
+<div class="sumgrid">
+ <div class="scard"><div class="n">{{ cc.learners }}</div><div class="l">Active learners</div></div>
+ <div class="scard"><div class="n">{{ cc.live_modules }}</div><div class="l">Live modules</div></div>
+ <div class="scard"><div class="n">{{ cc.module_completion_pct }}%</div><div class="l">Module completion</div></div>
+ <div class="scard"><div class="n">{{ cc.assess_attempts }}</div><div class="l">Assessment attempts</div></div>
+ <div class="scard"><div class="n">{{ cc.pass_rate }}%</div><div class="l">Pass rate</div></div>
+ <div class="scard"><div class="n">{{ cc.avg_assessment }}%</div><div class="l">Avg score</div></div>
+ <div class="scard"><div class="n">{{ cc.passed_learners }}</div><div class="l">Learners passed</div></div>
+ <div class="scard"><div class="n">{{ cc.cert_total }}</div><div class="l">Certificates</div></div>
+ <div class="scard"><div class="n">{{ cc.ojt_active }}</div><div class="l">OJT active</div></div>
+ <div class="scard"><div class="n">{{ cc.confirmed_deliveries }}</div><div class="l">Confirmed deliveries</div></div>
+ <div class="scard"><div class="n">{{ cc.active_trainers }}</div><div class="l">Active trainers</div></div>
+ <div class="scard"><div class="n">{{ cc.avg_trainer_rating or '—' }}</div><div class="l">Avg rating</div></div>
+</div>
+
+<h2>Trainer KPI</h2>
+<table><thead><tr><th>Trainer</th><th>KPI</th><th>Learners</th><th>Pass %</th><th>Avg %</th><th>1st-att %</th><th>Rating</th><th>Modules %</th><th>OJT %</th></tr></thead><tbody>
+{% for t in ds.trainers %}<tr><td>{{ t.trainer }}</td><td><b>{{ t.kpi_score if t.kpi_score is not none else '—' }}</b></td><td>{{ t.learners }}</td><td>{{ t.pass_rate if t.pass_rate is not none else '—' }}</td><td>{{ t.avg_score if t.avg_score is not none else '—' }}</td><td>{{ t.first_attempt_rate if t.first_attempt_rate is not none else '—' }}</td><td>{{ '%.1f'|format(t.trainer_rating) if t.trainer_rating else '—' }}</td><td>{{ t.module_pct if t.module_pct is not none else '—' }}</td><td>{{ t.ojt_pct if t.ojt_pct is not none else '—' }}</td></tr>{% endfor %}
+</tbody></table>
+
+<h2>Employee training records ({{ ds.employees|length }})</h2>
+<table><thead><tr><th>Name</th><th>Designation</th><th>Modules</th><th>Taken</th><th>Passed</th><th>Avg %</th><th>OJT</th><th>Certs</th><th>Trained by</th></tr></thead><tbody>
+{% for e in ds.employees %}<tr><td>{{ e.name }}<br><span style="color:#8a97a1;font-size:10px">{{ e.emp_id }}</span></td><td>{{ e.designation }}</td><td>{{ e.modules_done }}</td><td>{{ e.assess_attempts }}</td><td>{{ e.assess_passes }}</td><td>{{ e.avg_score if e.avg_score is not none else '—' }}</td><td>{{ e.ojt_status }}</td><td>{{ e.certificates }}</td><td style="font-size:10px">Ind: {{ e.induction_by }}<br>Trn: {{ e.training_by }}</td></tr>{% endfor %}
+</tbody></table>
+
+<h2>Assessment detail ({{ ds.assessments|length }})</h2>
+<table><thead><tr><th>Date</th><th>Name</th><th>Assessment</th><th>Score</th><th>%</th><th>Result</th></tr></thead><tbody>
+{% for a in ds.assessments %}<tr><td>{{ (a.taken_at or '')[:10] }}</td><td>{{ a.name }}</td><td>{{ a.title }}</td><td>{{ a.score }}/{{ a.total }}</td><td>{{ a.percent }}</td><td class="{{ 'pass' if a.passed else 'fail' }}">{{ 'Pass' if a.passed else 'Fail' }}</td></tr>{% endfor %}
+</tbody></table>
+</body></html>"""
+
 # Make login sessions survive reliably behind the Render proxy and across
 # short idle periods (free-plan sleep). Without these, the session cookie can
 # be dropped between loading a page and submitting a form, causing spurious
@@ -1873,6 +1926,204 @@ def api_admin_command_center():
         "pending_approvals": pending_approvals, "provisional": provisional,
         "open_disputes": open_disputes, "avg_trainer_rating": avg_trainer_rating,
     })
+
+
+def _report_dataset(db):
+    """Gather the full end-to-end L&D dataset once, shared by the Excel and the
+    print-to-PDF report. Resigned learners are excluded throughout."""
+    # resigned set (user OR OJT resigned)
+    resigned = set()
+    for r in db.execute("SELECT emp_id FROM users WHERE COALESCE(status,'')='resigned'").fetchall():
+        resigned.add(r["emp_id"])
+    try:
+        for r in db.execute("SELECT emp_id FROM ojt_enrollments WHERE COALESCE(status,'')='resigned'").fetchall():
+            resigned.add(r["emp_id"])
+    except Exception:
+        pass
+
+    # who trained each learner (approved deliveries)
+    trained_by = {}
+    for r in db.execute(
+        "SELECT d.learner_id, d.kind, tr.name tn FROM training_delivery d "
+        "LEFT JOIN users tr ON tr.emp_id=d.trainer_id WHERE d.status='approved'").fetchall():
+        e = trained_by.setdefault(r["learner_id"], {"ind": set(), "trn": set()})
+        if r["kind"] == "induction" and r["tn"]:
+            e["ind"].add(r["tn"])
+        elif r["kind"] == "training" and r["tn"]:
+            e["trn"].add(r["tn"])
+
+    # modules completed per learner
+    mc = {}
+    try:
+        for r in db.execute("SELECT emp_id, COUNT(DISTINCT module_id) c FROM module_completions GROUP BY emp_id").fetchall():
+            mc[r["emp_id"]] = r["c"]
+    except Exception:
+        pass
+
+    # assessment roll-up per learner
+    ar = {}
+    for r in db.execute(
+        "SELECT emp_id, COUNT(*) attempts, SUM(CASE WHEN passed=1 THEN 1 ELSE 0 END) passes, "
+        "ROUND(AVG(percent)) avgp, MAX(percent) bestp FROM assessment_results GROUP BY emp_id").fetchall():
+        ar[r["emp_id"]] = r
+
+    # OJT status per learner
+    ojt = {}
+    try:
+        for r in db.execute("SELECT emp_id, status FROM ojt_enrollments").fetchall():
+            ojt[r["emp_id"]] = r["status"]
+    except Exception:
+        pass
+
+    # certificates per learner
+    certs = {}
+    try:
+        for r in db.execute("SELECT emp_id, COUNT(*) c FROM issued_certificates GROUP BY emp_id").fetchall():
+            certs[r["emp_id"]] = r["c"]
+    except Exception:
+        pass
+
+    # ---- employees (active staff) ----
+    employees = []
+    for u in db.execute(
+        "SELECT emp_id, name, COALESCE(designation,'') desg, COALESCE(reports_to,'') rt "
+        "FROM users WHERE role='staff' AND status='approved' ORDER BY desg, name").fetchall():
+        emp = u["emp_id"]
+        a = ar.get(emp)
+        tb = trained_by.get(emp, {"ind": set(), "trn": set()})
+        employees.append({
+            "emp_id": emp, "name": u["name"] or emp, "designation": u["desg"],
+            "modules_done": mc.get(emp, 0),
+            "assess_attempts": (a["attempts"] if a else 0),
+            "assess_passes": (a["passes"] if a else 0),
+            "avg_score": (a["avgp"] if a else None),
+            "best_score": (a["bestp"] if a else None),
+            "ojt_status": ojt.get(emp, "—"),
+            "certificates": certs.get(emp, 0),
+            "induction_by": ", ".join(sorted(tb["ind"])) or "—",
+            "training_by": ", ".join(sorted(tb["trn"])) or "—",
+        })
+
+    # ---- trainers (KPI via the shared scorecard) ----
+    trainers = []
+    try:
+        from analytics import _build_trainer_kpis
+        for t in _build_trainer_kpis(db, only_trainers=False):
+            trainers.append(t)
+    except Exception:
+        trainers = []
+
+    # ---- assessment-level detail (resigned excluded) ----
+    assessments = []
+    for r in db.execute(
+        "SELECT r.taken_at, r.emp_id, u.name, u.designation, a.title, "
+        "r.score, r.total, r.percent, r.passed "
+        "FROM assessment_results r LEFT JOIN users u ON u.emp_id=r.emp_id "
+        "LEFT JOIN assessments a ON a.id=r.assessment_id "
+        "ORDER BY r.taken_at DESC").fetchall():
+        if r["emp_id"] in resigned:
+            continue
+        assessments.append(dict(r))
+
+    return {"employees": employees, "trainers": trainers, "assessments": assessments}
+
+
+@app.route("/api/admin/full-report.xlsx")
+@view_admin_required
+def api_admin_full_report_xlsx():
+    """Full end-to-end L&D report as a 4-sheet Excel workbook."""
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    db = get_db()
+    cc = api_admin_command_center().get_json()["data"]
+    ds = _report_dataset(db)
+
+    wb = Workbook()
+    HDR = Font(bold=True, color="FFFFFF")
+    FILL = PatternFill("solid", fgColor="12284B")
+    def _sheet(title, headers, rows):
+        ws = wb.create_sheet(title)
+        ws.append(headers)
+        for c in ws[1]:
+            c.font = HDR; c.fill = FILL; c.alignment = Alignment(horizontal="center")
+        for row in rows:
+            ws.append(row)
+        for i, h in enumerate(headers, 1):
+            ws.column_dimensions[chr(64 + i) if i <= 26 else "A"].width = max(12, min(40, len(str(h)) + 6))
+        ws.freeze_panes = "A2"
+        return ws
+
+    # Summary
+    s = wb.active; s.title = "Summary"
+    s.append(["Mr. Golisoda — L&D Full Report"]); s["A1"].font = Font(bold=True, size=14)
+    s.append([])
+    pairs = [
+        ("Active learners", cc["learners"]), ("Trainers", cc["trainers_total"]),
+        ("Live modules", cc["live_modules"]), ("Learners started modules", cc["learners_started"]),
+        ("Module completion %", cc["module_completion_pct"]), ("Total completions", cc["total_completions"]),
+        ("OJT active", cc["ojt_active"]), ("OJT completed", cc["ojt_completed"]),
+        ("Assessment attempts", cc["assess_attempts"]), ("Assessment passes", cc["assess_passes"]),
+        ("Pass rate %", cc["pass_rate"]), ("Avg assessment %", cc["avg_assessment"]),
+        ("Learners passed (>=1)", cc["passed_learners"]),
+        ("Certificates issued", cc["cert_total"]), ("Certificates valid", cc["cert_valid"]),
+        ("Certificates expiring", cc["cert_expiring"]), ("Certificates expired", cc["cert_expired"]),
+        ("Confirmed deliveries", cc["confirmed_deliveries"]), ("Active trainers", cc["active_trainers"]),
+        ("Avg trainer rating", cc["avg_trainer_rating"]),
+    ]
+    for k, v in pairs:
+        s.append([k, v if v is not None else "—"])
+    s.column_dimensions["A"].width = 26; s.column_dimensions["B"].width = 16
+
+    # Employees
+    _sheet("Employees",
+           ["Name", "Emp ID", "Designation", "Modules done", "Assess taken",
+            "Assess passed", "Avg %", "Best %", "OJT status", "Certificates",
+            "Induction by", "Training by"],
+           [[e["name"], e["emp_id"], e["designation"], e["modules_done"],
+             e["assess_attempts"], e["assess_passes"],
+             e["avg_score"] if e["avg_score"] is not None else "—",
+             e["best_score"] if e["best_score"] is not None else "—",
+             e["ojt_status"], e["certificates"], e["induction_by"], e["training_by"]]
+            for e in ds["employees"]])
+
+    # Trainers (KPI)
+    _sheet("Trainers",
+           ["Trainer", "Emp ID", "KPI", "Learners", "Pass rate %", "Avg score %",
+            "1st-attempt %", "Rating", "Modules %", "OJT %"],
+           [[t.get("trainer"), t.get("trainer_id"), t.get("kpi_score"),
+             t.get("learners"), t.get("pass_rate"), t.get("avg_score"),
+             t.get("first_attempt_rate"), t.get("trainer_rating"),
+             t.get("module_pct"), t.get("ojt_pct")]
+            for t in ds["trainers"]])
+
+    # Assessment detail
+    _sheet("Assessments",
+           ["Date", "Name", "Emp ID", "Designation", "Assessment", "Score", "Total", "%", "Result"],
+           [[(a.get("taken_at") or "")[:19].replace("T", " "), a.get("name"), a.get("emp_id"),
+             a.get("designation"), a.get("title"), a.get("score"), a.get("total"),
+             a.get("percent"), ("Pass" if a.get("passed") else "Fail")]
+            for a in ds["assessments"]])
+
+    buf = io.BytesIO(); wb.save(buf); buf.seek(0)
+    from flask import send_file
+    return send_file(buf, as_attachment=True,
+                     download_name="SAFC_LD_Full_Report.xlsx",
+                     mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+
+@app.route("/api/admin/full-report-pdf")
+@view_admin_required
+def api_admin_full_report_pdf():
+    """A clean, print-ready HTML report page (full detail) — the user saves it as
+    PDF via the browser print dialog. No server-side PDF dependency."""
+    db = get_db()
+    cc = api_admin_command_center().get_json()["data"]
+    ds = _report_dataset(db)
+    from flask import render_template_string
+    from datetime import datetime, timezone, timedelta
+    now = (datetime.now(timezone.utc) + timedelta(hours=5, minutes=30)).strftime("%d %b %Y, %I:%M %p")
+    return render_template_string(_FULL_REPORT_HTML, cc=cc, ds=ds, now=now)
 
 
 @app.route("/api/admin/system-health")
