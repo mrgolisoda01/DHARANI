@@ -117,6 +117,20 @@
   @media(max-width:640px){
     .wrap{padding-left:14px!important;padding-right:14px!important}
     .pt-tabs .inner{padding-left:14px!important;padding-right:14px!important}
+    /* nav tabs: ensure smooth touch-swipe and hide the scrollbar line */
+    .pt-tabs{-webkit-overflow-scrolling:touch;scrollbar-width:none}
+    .pt-tabs::-webkit-scrollbar{display:none}
+    .pt-tab{flex:0 0 auto}
+    /* assessment option cards + quiz: comfortable tap targets, full width */
+    .qcard,.as-opt,.qrow{width:100%!important;box-sizing:border-box}
+    .as-opt{padding:12px!important}
+    /* any tables scroll sideways instead of forcing the page wider */
+    .tbl-wrap,table{max-width:100%}
+    .tbl-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+    /* toolbars / filter rows stack instead of squashing */
+    .row,.toolbar,.filters{flex-wrap:wrap}
+    /* headings sized so they don't wrap oddly on a narrow screen */
+    h2{font-size:18px}
   }
 </style>
 </head>

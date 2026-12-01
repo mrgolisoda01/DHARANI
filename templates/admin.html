@@ -153,6 +153,53 @@
     #tabTc #tcRoot .card{width:100%!important;max-width:none!important;box-sizing:border-box}
     #tabTc #tcRoot .pcards{width:100%!important}
     #tabTc #tcRoot table{width:100%!important;min-width:0!important}
+
+    /* ============================================================
+       MOBILE / PHONE (<=760px) — make the admin portal usable on
+       phones. Everything here is phone-only; desktop is untouched.
+       ============================================================ */
+    @media(max-width:760px){
+      /* top bar + who-strip: tighter padding so content fits */
+      .ad-top{padding:12px 14px}
+      .ad-who{padding:10px 14px}
+      .ad-logo{width:42px;height:42px}
+
+      /* THE KEY FIX: the 16 tabs become a horizontal swipe strip so
+         every tab is reachable instead of overflowing off-screen. */
+      .tabnav{overflow-x:auto;-webkit-overflow-scrolling:touch;flex-wrap:nowrap;
+        padding:0 12px;scrollbar-width:none}
+      .tabnav::-webkit-scrollbar{display:none}
+      .tabbtn{flex:0 0 auto;white-space:nowrap;padding:12px 11px;font-size:13px}
+
+      /* sub-tab rows (Trainer Credit / Analytics / OJT etc.) swipe too */
+      .an-sub, .tc-subtabs, .subtabs, .pt-tabs{overflow-x:auto;-webkit-overflow-scrolling:touch;
+        flex-wrap:nowrap;scrollbar-width:none}
+      .an-sub::-webkit-scrollbar,.tc-subtabs::-webkit-scrollbar,.subtabs::-webkit-scrollbar,.pt-tabs::-webkit-scrollbar{display:none}
+
+      /* main content: reclaim side padding on narrow screens */
+      .wrap{padding:16px 12px 56px}
+      .tabpane{padding-left:12px!important;padding-right:12px!important}
+      #tabEod,#tabTc{padding-left:12px!important;padding-right:12px!important}
+
+      /* stat-card grids: 2 across on phones */
+      .cards{grid-template-columns:repeat(2,1fr);gap:10px}
+
+      /* toolbars / section heads stack cleanly instead of squashing */
+      .sec-head{flex-direction:column;align-items:stretch}
+      .sec-head .btns{justify-content:flex-start}
+      .search{min-width:0;width:100%}
+
+      /* tables keep their sideways scroll (already set); just ensure the
+         wrapper can scroll and doesn't force the page wider than the screen */
+      .tbl-wrap{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+
+      /* modals use more of the screen on phones */
+      .modal{max-width:96vw;padding:16px}
+
+      /* headings a touch smaller so they don't wrap oddly */
+      h2{font-size:18px}
+      h3{font-size:15px}
+    }
   </style>
 </head>
 <body>
@@ -181,7 +228,7 @@
   </div>
 
   <!-- TAB NAV -->
-  <div style="background:#fff;border-bottom:1px solid var(--mg-line);padding:0 22px;display:flex;gap:4px">
+  <div class="tabnav" style="background:#fff;border-bottom:1px solid var(--mg-line);padding:0 22px;display:flex;gap:4px">
     <button class="tabbtn active" id="tabHomeBtn" onclick="switchTab('home')">🏠 Home</button>
     <button class="tabbtn" id="tabEmpBtn" onclick="switchTab('emp')">👥 Employees</button>
     <button class="tabbtn" id="tabAsBtn" onclick="switchTab('as')">📝 Assessments</button>
