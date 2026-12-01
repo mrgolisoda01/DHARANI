@@ -109,7 +109,10 @@ async function loadCommandCenter(){
   var html = '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px">'+
     '<h2 style="margin:0;font-size:20px;color:#12284B">🧭 Command Center</h2>'+
     '<span style="font-size:12.5px;color:#8a97a1">· the whole L&amp;D picture at a glance</span>'+
-    '<button onclick="loadCommandCenter()" style="margin-left:auto;background:#fff;border:1px solid var(--mg-line);border-radius:8px;padding:5px 12px;font-size:12px;cursor:pointer">↻ Refresh</button>'+
+    '<span style="margin-left:auto"></span>'+
+    '<button onclick="downloadFullReportExcel()" style="background:#0a7d4f;color:#fff;border:none;border-radius:8px;padding:6px 13px;font-size:12px;font-weight:600;cursor:pointer">📊 Excel report</button>'+
+    '<button onclick="openFullReportPdf()" style="background:#1f5fa9;color:#fff;border:none;border-radius:8px;padding:6px 13px;font-size:12px;font-weight:600;cursor:pointer">📄 PDF report</button>'+
+    '<button onclick="loadCommandCenter()" style="background:#fff;border:1px solid var(--mg-line);border-radius:8px;padding:5px 12px;font-size:12px;cursor:pointer">↻ Refresh</button>'+
     '</div>';
 
   html += group('👥 People & Training',
@@ -154,6 +157,18 @@ async function loadCommandCenter(){
   root.innerHTML = html;
   if(typeof refreshHealthBadge === 'function') refreshHealthBadge();
   loadCcNudges();
+}
+
+// Full L&D report downloads (Command Center).
+function downloadFullReportExcel(){
+  var a = document.createElement('a');
+  a.href = '/api/admin/full-report.xlsx'; a.rel = 'noopener';
+  document.body.appendChild(a); a.click();
+  setTimeout(function(){ a.remove(); }, 1500);
+}
+function openFullReportPdf(){
+  // opens the print-ready report in a new tab; user hits Save-as-PDF / Print
+  window.open('/api/admin/full-report-pdf', '_blank');
 }
 
 // "Needs attention" nudges panel on the Command Center
