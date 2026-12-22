@@ -566,6 +566,8 @@ function goHome(){
 /* ---------------- ASSESSMENTS (engine inside portal) ---------------- */
 let AS_CUR = null, AS_QS = [], AS_ANS = {}, AS_TIMER = null, AS_LEFT = 0, AS_LASTCERT = null;
 let AS_SUBMITTING = false;          // true only during a real submit (so state may clear)
+let AS_LANG = 'en';                 // language the current exam is shown in
+let AS_LANGS = [];                  // languages available for this assessment
 const AS_LS_KEY = 'safc_exam_in_progress';
 
 // ---- Persist an in-progress exam so a reload / tab-switch NEVER loses it ----
@@ -574,7 +576,8 @@ function asSaveState(){
     if(!AS_CUR){ localStorage.removeItem(AS_LS_KEY); return; }
     localStorage.setItem(AS_LS_KEY, JSON.stringify({
       cur: AS_CUR, qs: AS_QS, ans: AS_ANS,
-      left: AS_LEFT, savedAt: Date.now()
+      left: AS_LEFT, savedAt: Date.now(),
+      lang: AS_LANG, langs: AS_LANGS
     }));
   }catch(e){}
 }
@@ -602,6 +605,7 @@ function asMaybeResume(){
     var btn = document.querySelector('.pt-tab[data-tab="assess"]'); if(btn) btn.classList.add('active');
   }catch(e){}
   AS_CUR = st.cur; AS_QS = st.qs; AS_ANS = st.ans || {}; AS_LEFT = left;
+  AS_LANG = st.lang || 'en'; AS_LANGS = st.langs || [];
   if($('asQuizTitle')) $('asQuizTitle').textContent = AS_CUR.title;
   drawAsQuiz();
   // re-mark the answers they'd already picked
@@ -691,12 +695,18 @@ function closeAssessment(){
   loadAssessments(true);
 }
 
-async function startAssessment(id){
+async function startAssessment(id, lang, keepQids){
   let d;
-  try{ d = await (await fetch('/api/start-assessment?id='+id)).json(); }
+  const L = lang || 'en';
+  let url = '/api/start-assessment?id='+id+'&lang='+encodeURIComponent(L);
+  if(keepQids && keepQids.length) url += '&qids='+keepQids.join(',');
+  try{ d = await (await fetch(url)).json(); }
   catch(e){ alert('Could not start.'); return; }
   if(!d.ok){ alert(d.msg||'Could not start.'); return; }
-  AS_CUR = d.assessment; AS_QS = d.questions; AS_ANS = {};
+  AS_CUR = d.assessment; AS_QS = d.questions;
+  AS_LANG = d.assessment.lang || L;
+  AS_LANGS = d.assessment.languages || [{code:'en',label:'English'}];
+  if(!keepQids){ AS_ANS = {}; }   // a language switch keeps existing answers
   AS_SUBMITTING = false;
   $('asQuizTitle').textContent = AS_CUR.title;
   drawAsQuiz();
@@ -714,8 +724,34 @@ function updateAsTimer(){
   const t=$('asTimer'); t.textContent='⏱ '+m+':'+(s<10?'0':'')+s; t.classList.toggle('warn', AS_LEFT<=30);
 }
 
+function asLangBar(){
+  if(!AS_LANGS || AS_LANGS.length<=1) return '';   // nothing to switch to
+  const btns = AS_LANGS.map(l=>{
+    const on = (l.code===AS_LANG);
+    return `<button onclick="switchAsLang('${l.code}')" style="border:1px solid ${on?'#1f5fa9':'#cfd8e0'};background:${on?'#1f5fa9':'#fff'};color:${on?'#fff':'#333'};border-radius:16px;padding:5px 13px;font-size:13px;cursor:pointer;margin:0 5px 5px 0">${esc(l.label)}</button>`;
+  }).join('');
+  return `<div style="position:sticky;top:0;z-index:5;background:#f5fbff;border:1px solid #d9ecf8;border-radius:10px;padding:9px 11px;margin-bottom:12px">
+    <div style="font-size:12px;color:#20516f;margin-bottom:5px">🌐 Language / மொழி / భాష / भाषा / ಭಾಷೆ</div>
+    <div>${btns}</div>
+  </div>`;
+}
+
+function switchAsLang(code){
+  if(code===AS_LANG) return;
+  // keep the SAME questions + the answers so far — only the language changes.
+  const keep = AS_QS.map(q=>q.qid);
+  startAssessment(AS_CUR.id, code, keep).then(()=>{
+    // re-apply the answers the learner already chose
+    Object.keys(AS_ANS).forEach(qid=>{
+      const q = AS_QS.find(x=>String(x.qid)===String(qid));
+      if(!q) return;
+      q.options.forEach(o=>{ const el=$('aopt-'+qid+'-'+o._orig); if(el) el.classList.toggle('sel', o._orig===AS_ANS[qid]); });
+    });
+  });
+}
+
 function drawAsQuiz(){
-  $('asQuizBody').innerHTML = AS_QS.map((q,i)=>`
+  $('asQuizBody').innerHTML = asLangBar() + AS_QS.map((q,i)=>`
     <div class="qcard">
       <div class="meta" style="font-weight:700;text-transform:uppercase;font-size:11px">Question ${i+1} of ${AS_QS.length}</div>
       <div class="qtext">${esc(q.question)}</div>
@@ -740,7 +776,7 @@ async function submitAssessment(){
   }
   AS_SUBMITTING = true;   // a real submit is underway — state may now clear
   let d;
-  try{ d = await (await fetch('/api/submit-assessment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({assessment_id:AS_CUR.id,answers:AS_ANS})})).json(); }
+  try{ d = await (await fetch('/api/submit-assessment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({assessment_id:AS_CUR.id,answers:AS_ANS,lang:AS_LANG})})).json(); }
   catch(e){ AS_SUBMITTING = false; alert('Submit failed. Your answers are saved — tap Submit again.'); return; }
   if(!d.ok){ AS_SUBMITTING = false; alert(d.msg||'Submit failed.'); return; }
   asClearState();          // exam finished — drop the saved-in-progress copy

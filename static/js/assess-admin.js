@@ -143,6 +143,54 @@ function toggleFolder(fid){
 
 function escA(s){ return String(s||"").replace(/[&<>"']/g, c=>({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c])); }
 
+/* ---------- Multi-language assessments ---------- */
+// code -> short label shown on tabs/badges
+const ASSESS_LANGS = [
+  {code:"ta", label:"தமிழ்"},
+  {code:"te", label:"తెలుగు"},
+  {code:"hi", label:"हिन्दी"},
+  {code:"kn", label:"ಕನ್ನಡ"}
+];
+// how "translated" is a question? returns 'none' | 'partial' | 'full'
+function trCoverage(q){
+  let have=0, need=0;
+  ASSESS_LANGS.forEach(L=>{
+    need++;
+    if((q["q_"+L.code]||"").trim()) have++;
+  });
+  if(have===0) return "none";
+  return have>=need ? "full" : "partial";
+}
+function trBadge(q){
+  const st = (q.tr_status||"none");
+  const cov = trCoverage(q);
+  if(st==="approved" && cov==="full")
+    return '<span style="font-size:11px;background:#e1f5ee;color:#0a7d4f;border-radius:10px;padding:1px 8px">✓ Translated</span>';
+  if(st==="approved")
+    return '<span style="font-size:11px;background:#e1f5ee;color:#0a7d4f;border-radius:10px;padding:1px 8px">✓ Approved (partial)</span>';
+  if(cov!=="none")
+    return '<span style="font-size:11px;background:#fff3d6;color:#9a6b00;border-radius:10px;padding:1px 8px">⚠ Draft — review</span>';
+  return '<span style="font-size:11px;background:#eef2f5;color:#777;border-radius:10px;padding:1px 8px">EN only</span>';
+}
+// Auto-draft EVERY question in this assessment into all 4 languages.
+async function autoDraftAll(){
+  if(!EDIT_A) return;
+  if(!confirm("Auto-draft Tamil, Telugu, Hindi & Kannada for ALL "+EDIT_A_QS.length+" questions?\n\nThis fills only the EMPTY language boxes (your edited text is kept). It saves as DRAFT — nothing shows to learners until you Approve.\n\nThis can take a little while for a big question bank.")) return;
+  const btn = document.getElementById("eaAutoBtn");
+  if(btn){ btn.disabled=true; btn.textContent="⏳ Translating… please wait"; }
+  const r = await apiA("/api/admin/translate-assessment", {assessment_id: EDIT_A.id});
+  if(btn){ btn.disabled=false; btn.textContent="🌐 Auto-draft ALL languages"; }
+  if(r.ok){ toastA(r.msg||"Auto-draft done."); openEditAssess(EDIT_A.id); }
+  else toastA(r.msg||"Auto-draft failed.");
+}
+// Approve / unapprove ALL translations in this assessment.
+async function approveAllTr(unapprove){
+  if(!EDIT_A) return;
+  if(!unapprove && !confirm("Approve all translations in this assessment?\n\nApproved languages become selectable by learners on the exam.")) return;
+  const r = await apiA("/api/admin/approve-translation", {assessment_id: EDIT_A.id, all:true, unapprove: !!unapprove});
+  if(r.ok){ toastA(r.msg); openEditAssess(EDIT_A.id); } else toastA(r.msg||"Failed.");
+}
+
 async function createAssessment(){
   const title = $a("asTitle").value.trim();
   const desc = $a("asDesc").value.trim();
@@ -356,6 +404,7 @@ function oneQCardHtml(q){
         A) ${escA(q.opt_a)} &nbsp; B) ${escA(q.opt_b)} ${q.opt_c?"&nbsp; C) "+escA(q.opt_c):""} ${q.opt_d?"&nbsp; D) "+escA(q.opt_d):""}
         &nbsp; · <b style="color:var(--mg-green)">Ans: ${q.correct}</b>
       </div>
+      <div style="margin-top:6px">${trBadge(q)}</div>
     </div>`;
 }
 
@@ -463,6 +512,21 @@ function renderEditScreen(){
       <div id="eaQList">${qrows || '<div class="empty">No questions yet.</div>'}</div>
     </div>
 
+    <div style="background:#fff;border:1px solid var(--mg-line);border-radius:10px;padding:14px;margin-bottom:14px">
+      <h4 style="margin:0 0 6px;font-size:14px">🌐 Regional languages <span style="font-weight:400;color:var(--mg-muted);font-size:12px">— Tamil · Telugu · Hindi · Kannada</span></h4>
+      <p style="font-size:12px;color:var(--mg-muted);margin:0 0 10px">
+        Learners can take this assessment in their own language. <b>1)</b> Auto-draft fills all languages (you can also open any question and type/paste your own). <b>2)</b> Review &amp; edit. <b>3)</b> Approve — only approved languages appear to learners. The questions, answers and scoring never change.
+      </p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button id="eaAutoBtn" class="btn primary" onclick="autoDraftAll()">🌐 Auto-draft ALL languages</button>
+        <button class="btn" style="background:#0a7d4f;color:#fff;border:none" onclick="approveAllTr(false)">✓ Approve all</button>
+        <button class="btn" onclick="approveAllTr(true)">Unapprove all</button>
+      </div>
+      <p style="font-size:11px;color:var(--mg-muted);margin:10px 0 0">
+        Tip: for the most reliable auto-translation of a large bank, an admin can add a <code>GEMINI_API_KEY</code> on the server. Without it, auto-draft still works but may occasionally skip a line — just open that question and paste the text.
+      </p>
+    </div>
+
     <details style="background:#fff;border:1px solid var(--mg-line);border-radius:10px;padding:14px">
       <summary style="cursor:pointer;font-weight:600;font-size:14px">Add / replace questions (paste CSV)</summary>
       <p style="font-size:12px;color:var(--mg-muted);margin:8px 0">Format: question,option_a,option_b,option_c,option_d,correct,category</p>
@@ -508,30 +572,75 @@ async function saveAssessSettings(){
   if(r.ok){ toastA(r.msg); openEditAssess(EDIT_A.id); } else toastA(r.msg||"Failed.");
 }
 
+let Q_EDITING = null;          // the question object open in the modal
+let Q_TAB = "en";              // which language tab is active
+
 function editOneQ(qid){
   const q = qid ? EDIT_A_QS.find(x=>x.id===qid) : {question:"",opt_a:"",opt_b:"",opt_c:"",opt_d:"",correct:"A",category:""};
   if(!q) return;
-  const html = `
-    <h3 style="margin:0 0 12px">${qid?"Edit question":"Add question"}</h3>
-    <div class="fld"><label>Question</label><textarea id="qQ" rows="2" style="width:100%">${escA(q.question)}</textarea></div>
-    <div class="fld"><label>Option A</label><input id="qA" value="${escAttr(q.opt_a)}"></div>
-    <div class="fld"><label>Option B</label><input id="qB" value="${escAttr(q.opt_b)}"></div>
-    <div class="fld"><label>Option C (optional)</label><input id="qC" value="${escAttr(q.opt_c||'')}"></div>
-    <div class="fld"><label>Option D (optional)</label><input id="qD" value="${escAttr(q.opt_d||'')}"></div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-      <div class="fld"><label>Correct answer</label>
-        <select id="qCorrect"><option value="A">A</option><option value="B">B</option><option value="C">C</option><option value="D">D</option></select></div>
-      <div class="fld"><label>Category (optional)</label><input id="qCat" value="${escAttr(q.category||'')}"></div>
-    </div>
-    <div class="modal-foot">
-      <button class="btn" onclick="closeQModal()">Cancel</button>
-      <button class="btn primary" onclick="saveOneQ(${qid||0})">Save question</button>
-    </div>`;
-  $a("qModalBody").innerHTML = html;
-  $a("qCorrect").value = q.correct || "A";
+  Q_EDITING = q; Q_TAB = "en";
+  renderQModal();
   $a("qModalOv").classList.add("show");
 }
-function closeQModal(){ $a("qModalOv").classList.remove("show"); }
+
+function renderQModal(){
+  const q = Q_EDITING; if(!q) return;
+  const qid = q.id || 0;
+  // language tab buttons (EN always; others only when the question already exists)
+  const tabs = [{code:"en",label:"English"}].concat(qid ? ASSESS_LANGS : []);
+  const tabBtns = tabs.map(t=>{
+    const on = (Q_TAB===t.code);
+    return `<button onclick="switchQTab('${t.code}')" style="border:1px solid ${on?'var(--mg-blue)':'var(--mg-line)'};background:${on?'var(--mg-blue)':'#fff'};color:${on?'#fff':'#333'};border-radius:7px;padding:5px 11px;font-size:12.5px;cursor:pointer;margin:0 4px 4px 0">${t.label}</button>`;
+  }).join("");
+
+  let body;
+  if(Q_TAB==="en"){
+    body = `
+      <div class="fld"><label>Question (English)</label><textarea id="qQ" rows="2" style="width:100%">${escA(q.question)}</textarea></div>
+      <div class="fld"><label>Option A</label><input id="qA" value="${escAttr(q.opt_a)}"></div>
+      <div class="fld"><label>Option B</label><input id="qB" value="${escAttr(q.opt_b)}"></div>
+      <div class="fld"><label>Option C (optional)</label><input id="qC" value="${escAttr(q.opt_c||'')}"></div>
+      <div class="fld"><label>Option D (optional)</label><input id="qD" value="${escAttr(q.opt_d||'')}"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+        <div class="fld"><label>Correct answer</label>
+          <select id="qCorrect"><option value="A">A</option><option value="B">B</option><option value="C">C</option><option value="D">D</option></select></div>
+        <div class="fld"><label>Category (optional)</label><input id="qCat" value="${escAttr(q.category||'')}"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" onclick="closeQModal()">Cancel</button>
+        <button class="btn primary" onclick="saveOneQ(${qid})">Save question</button>
+      </div>`;
+  } else {
+    const L = Q_TAB;
+    const label = (ASSESS_LANGS.find(x=>x.code===L)||{}).label || L;
+    // English shown read-only above each box so the translator has the source
+    const srcRow = (lbl, en)=> en ? `<div style="font-size:11px;color:#888;margin:-4px 0 3px">EN: ${escA(en)}</div>` : "";
+    body = `
+      <div style="background:#eaf7fe;border:1px solid #cfe9fb;border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:12px;color:#20516f">
+        Editing the <b>${label}</b> version. The correct answer and scoring come from the English tab and never change here.
+        <div style="margin-top:6px"><button class="btn" style="padding:3px 9px;font-size:12px" onclick="autoDraftOne()">🌐 Auto-draft ${label}</button></div>
+      </div>
+      <div class="fld"><label>Question (${label})</label>${srcRow("Q", q.question)}<textarea id="tQ" rows="2" style="width:100%">${escA(q["q_"+L]||"")}</textarea></div>
+      <div class="fld"><label>Option A</label>${srcRow("A", q.opt_a)}<input id="tA" value="${escAttr(q["opt_a_"+L]||"")}"></div>
+      <div class="fld"><label>Option B</label>${srcRow("B", q.opt_b)}<input id="tB" value="${escAttr(q["opt_b_"+L]||"")}"></div>
+      ${q.opt_c?`<div class="fld"><label>Option C</label>${srcRow("C", q.opt_c)}<input id="tC" value="${escAttr(q["opt_c_"+L]||"")}"></div>`:'<input type="hidden" id="tC" value="">'}
+      ${q.opt_d?`<div class="fld"><label>Option D</label>${srcRow("D", q.opt_d)}<input id="tD" value="${escAttr(q["opt_d_"+L]||"")}"></div>`:'<input type="hidden" id="tD" value="">'}
+      <div class="modal-foot">
+        <button class="btn" onclick="closeQModal()">Cancel</button>
+        <button class="btn primary" onclick="saveQTranslation(${qid},'${L}')">Save ${label}</button>
+      </div>`;
+  }
+
+  $a("qModalBody").innerHTML =
+    `<h3 style="margin:0 0 10px">${qid?"Edit question":"Add question"}</h3>` +
+    (qid ? `<div style="margin-bottom:10px">${tabBtns}</div>
+            <div style="font-size:11.5px;color:#888;margin:-4px 0 10px">Status: ${trBadge(q)} ${qid?`&nbsp;<button class="btn" style="padding:2px 8px;font-size:11px" onclick="approveOneTr(${qid}, ${ (q.tr_status==='approved') })">${q.tr_status==='approved'?'Unapprove':'Approve this question'}</button>`:''}</div>` : "") +
+    body;
+  if(Q_TAB==="en"){ const sel=$a("qCorrect"); if(sel) sel.value = q.correct || "A"; }
+}
+
+function switchQTab(code){ Q_TAB = code; renderQModal(); }
+function closeQModal(){ $a("qModalOv").classList.remove("show"); Q_EDITING=null; }
 
 async function saveOneQ(qid){
   const body = {
@@ -544,6 +653,40 @@ async function saveOneQ(qid){
   };
   const r = await (await fetch("/api/admin/save-question",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})).json();
   if(r.ok){ toastA(r.msg); closeQModal(); openEditAssess(EDIT_A.id); } else toastA(r.msg||"Failed.");
+}
+
+// Save ONE language's translation for the open question.
+async function saveQTranslation(qid, lang){
+  const body = {
+    question_id: qid, lang: lang,
+    q: $a("tQ").value.trim(),
+    opt_a: $a("tA").value.trim(), opt_b: $a("tB").value.trim(),
+    opt_c: ($a("tC")?$a("tC").value.trim():""), opt_d: ($a("tD")?$a("tD").value.trim():"")
+  };
+  const r = await apiA("/api/admin/save-question-translation", body);
+  if(r.ok){ toastA(r.msg||"Saved."); openEditAssess(EDIT_A.id); closeQModal(); } else toastA(r.msg||"Failed.");
+}
+
+// Auto-draft just the open question (all 4 languages), then refresh the modal.
+async function autoDraftOne(){
+  const q = Q_EDITING; if(!q||!q.id) return;
+  const r = await apiA("/api/admin/translate-assessment", {assessment_id: EDIT_A.id, question_id: q.id, overwrite:false});
+  if(r.ok){
+    toastA(r.msg||"Drafted.");
+    // reload the question so the boxes show the new drafts
+    const rr = await (await fetch("/api/admin/assessment-detail?id="+EDIT_A.id)).json();
+    if(rr.ok){ EDIT_A_QS = rr.questions; Q_EDITING = EDIT_A_QS.find(x=>x.id===q.id)||q; renderQModal(); }
+  } else toastA(r.msg||"Failed.");
+}
+
+// Approve / unapprove the open question's translations.
+async function approveOneTr(qid, isApproved){
+  const r = await apiA("/api/admin/approve-translation", {question_id: qid, unapprove: !!isApproved});
+  if(r.ok){
+    toastA(r.msg);
+    const rr = await (await fetch("/api/admin/assessment-detail?id="+EDIT_A.id)).json();
+    if(rr.ok){ EDIT_A_QS = rr.questions; Q_EDITING = EDIT_A_QS.find(x=>x.id===qid)||Q_EDITING; renderQModal(); }
+  } else toastA(r.msg||"Failed.");
 }
 
 async function delOneQ(qid){

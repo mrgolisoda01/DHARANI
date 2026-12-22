@@ -9,6 +9,8 @@ let TIMER_INT = null;
 let TIME_LEFT = 0;
 let LAST_CERT = null;
 let QUIZ_START = 0;      // timestamp when the quiz started (for time taken)
+let CUR_LANG = 'en';     // language the exam is shown in
+let CUR_LANGS = [];      // languages available for this assessment
 
 const $q = (id) => document.getElementById(id);
 
@@ -61,16 +63,31 @@ async function loadList(){
 }
 
 /* ---- START ---- */
-async function startQuiz(id){
-  const d = await apiQ("/api/start-assessment?id=" + id);
+async function startQuiz(id, lang, keepQids){
+  const L = lang || 'en';
+  let url = "/api/start-assessment?id=" + id + "&lang=" + encodeURIComponent(L);
+  if(keepQids && keepQids.length) url += "&qids=" + keepQids.join(",");
+  const d = await apiQ(url);
   if(!d.ok){ alert(d.msg || "Could not start."); return; }
   CUR = d.assessment;
   QUESTIONS = d.questions;
-  ANSWERS = {};
+  CUR_LANG = d.assessment.lang || L;
+  CUR_LANGS = d.assessment.languages || [{code:'en',label:'English'}];
+  if(!keepQids){ ANSWERS = {}; }
   QUIZ_START = Date.now();   // record when they started (for time taken)
 
   $q("quizTitle").textContent = CUR.title;
   renderQuiz();
+
+  // On a language switch we keep the same view and the running timer.
+  if(keepQids){
+    // re-apply answers already chosen
+    Object.keys(ANSWERS).forEach(qid=>{
+      const q = QUESTIONS.find(x=>String(x.qid)===String(qid));
+      if(q){ q.options.forEach(o=>{ const el=$q("opt-"+qid+"-"+o._orig); if(el) el.classList.toggle("sel", o._orig===ANSWERS[qid]); }); }
+    });
+    return;
+  }
 
   show("quizView");
   hide("listView"); hide("resultView"); hide("certView");
@@ -101,8 +118,24 @@ function updateTimer(){
   t.classList.toggle("warn", TIME_LEFT <= 30);
 }
 
+function quizLangBar(){
+  if(!CUR_LANGS || CUR_LANGS.length<=1) return "";
+  const btns = CUR_LANGS.map(l=>{
+    const on = (l.code===CUR_LANG);
+    return `<button onclick="switchQuizLang('${l.code}')" style="border:1px solid ${on?'#1f5fa9':'#cfd8e0'};background:${on?'#1f5fa9':'#fff'};color:${on?'#fff':'#333'};border-radius:16px;padding:5px 13px;font-size:13px;cursor:pointer;margin:0 5px 5px 0">${esc(l.label)}</button>`;
+  }).join("");
+  return `<div style="background:#f5fbff;border:1px solid #d9ecf8;border-radius:10px;padding:9px 11px;margin-bottom:12px">
+    <div style="font-size:12px;color:#20516f;margin-bottom:5px">🌐 Language / மொழி / భాష / भाषा / ಭಾಷೆ</div><div>${btns}</div></div>`;
+}
+
+function switchQuizLang(code){
+  if(code===CUR_LANG) return;
+  const keep = QUESTIONS.map(q=>q.qid);
+  startQuiz(CUR.id, code, keep);
+}
+
 function renderQuiz(){
-  $q("quizBody").innerHTML = QUESTIONS.map((q, i)=>{
+  $q("quizBody").innerHTML = quizLangBar() + QUESTIONS.map((q, i)=>{
     return `<div class="qcard">
       <div class="qnum">Question ${i+1} of ${QUESTIONS.length}</div>
       <div class="qtext">${esc(q.question)}</div>
@@ -155,7 +188,7 @@ async function submitQuiz(){
   btn.style.cursor = "wait";
 
   const timeTaken = QUIZ_START ? Math.round((Date.now() - QUIZ_START) / 1000) : 0;  // seconds
-  const d = await apiQ("/api/submit-assessment", { assessment_id: CUR.id, answers: ANSWERS, time_taken: timeTaken });
+  const d = await apiQ("/api/submit-assessment", { assessment_id: CUR.id, answers: ANSWERS, time_taken: timeTaken, lang: CUR_LANG });
 
   if(!d.ok){
     // re-enable only on failure so they can retry
