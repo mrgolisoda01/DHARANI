@@ -614,6 +614,26 @@ def init_db():
     if not _column_exists(db, "assessments", "linked_module_id"):
         db.execute("ALTER TABLE assessments ADD COLUMN linked_module_id INTEGER")
 
+    # --- Multi-language assessments: per-language question + option text ---
+    # Each question can carry Tamil/Telugu/Hindi/Kannada versions alongside the
+    # English original. English always stays in `question`/`opt_a..d`; these are
+    # extra, optional columns. The correct answer is language-independent (it is
+    # the option POSITION), so scoring never changes.
+    _lang_cols = []
+    for _suf in ("ta", "te", "hi", "kn"):
+        _lang_cols.append(f"q_{_suf}")
+        for _o in ("a", "b", "c", "d"):
+            _lang_cols.append(f"opt_{_o}_{_suf}")
+    for _c in _lang_cols:
+        if not _column_exists(db, "questions", _c):
+            db.execute(f"ALTER TABLE questions ADD COLUMN {_c} TEXT")
+    # translation status per question: 'none' | 'draft' | 'approved'
+    if not _column_exists(db, "questions", "tr_status"):
+        db.execute("ALTER TABLE questions ADD COLUMN tr_status TEXT DEFAULT 'none'")
+    # which language a learner took the exam in (reporting)
+    if not _column_exists(db, "assessment_results", "exam_lang"):
+        db.execute("ALTER TABLE assessment_results ADD COLUMN exam_lang TEXT DEFAULT 'en'")
+
     # Create default admin if not present
     cur = db.execute("SELECT 1 FROM users WHERE emp_id = ?", (DEFAULT_ADMIN_ID,))
     if cur.fetchone() is None:
@@ -3825,6 +3845,220 @@ def api_admin_save_question():
     return jsonify(ok=True, msg=msg)
 
 
+# ======================================================================
+#  MULTI-LANGUAGE ASSESSMENTS
+#  Each question stores Tamil/Telugu/Hindi/Kannada versions of the
+#  question text and every option, next to the English original.
+#  The correct answer is the option POSITION, which is the same in every
+#  language, so none of the scoring logic changes.
+# ======================================================================
+
+# language code -> (display label, Google translate target code)
+ASSESS_LANGS = {
+    "ta": ("தமிழ் (Tamil)", "ta"),
+    "te": ("తెలుగు (Telugu)", "te"),
+    "hi": ("हिन्दी (Hindi)", "hi"),
+    "kn": ("ಕನ್ನಡ (Kannada)", "kn"),
+}
+ASSESS_LANG_ORDER = ["ta", "te", "hi", "kn"]
+
+
+def _mt_translate(text, target):
+    """Translate one short string from English into `target` language code.
+    Tries, in order:
+      1. Gemini (if GEMINI_API_KEY env var is set) — best quality, reliable.
+      2. Google Cloud Translate v2 (if GOOGLE_TRANSLATE_API_KEY is set).
+      3. Google's free translate endpoint (no key) — works, but may throttle.
+    Returns the translated string, or "" on failure (caller keeps English).
+    Product/English terms that machine translation shouldn't change
+    (BDE, BDM, GP, SKU...) usually survive because the models keep acronyms.
+    """
+    text = (text or "").strip()
+    if not text:
+        return ""
+    import requests as _rq
+
+    # 1) Gemini (preferred if a key is configured)
+    gkey = os.environ.get("GEMINI_API_KEY", "").strip()
+    if gkey:
+        try:
+            lang_name = {"ta": "Tamil", "te": "Telugu", "hi": "Hindi",
+                         "kn": "Kannada"}.get(target, target)
+            url = ("https://generativelanguage.googleapis.com/v1beta/models/"
+                   "gemini-1.5-flash:generateContent?key=" + gkey)
+            prompt = (
+                f"Translate the following business-training text into {lang_name}. "
+                f"Keep brand names, product names and English acronyms "
+                f"(like BDE, BDM, GP, SKU, FM) exactly as they are. "
+                f"Return ONLY the translation, with no quotes or notes.\n\n" + text)
+            r = _rq.post(url, json={"contents": [{"parts": [{"text": prompt}]}]},
+                         timeout=20)
+            if r.status_code == 200:
+                data = r.json()
+                out = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                if out:
+                    return out
+        except Exception:
+            pass  # fall through to next method
+
+    # 2) Google Cloud Translate v2 (if a key is configured)
+    ckey = os.environ.get("GOOGLE_TRANSLATE_API_KEY", "").strip()
+    if ckey:
+        try:
+            r = _rq.post(
+                "https://translation.googleapis.com/language/translate/v2",
+                params={"key": ckey},
+                data={"q": text, "source": "en", "target": target, "format": "text"},
+                timeout=20)
+            if r.status_code == 200:
+                return r.json()["data"]["translations"][0]["translatedText"].strip()
+        except Exception:
+            pass
+
+    # 3) Free Google endpoint (no key) — fallback, may rate-limit
+    try:
+        r = _rq.get("https://translate.googleapis.com/translate_a/single",
+                    params={"client": "gtx", "sl": "en", "tl": target,
+                            "dt": "t", "q": text}, timeout=20)
+        if r.status_code == 200:
+            data = r.json()
+            return "".join(seg[0] for seg in data[0] if seg and seg[0]).strip()
+    except Exception:
+        pass
+    return ""
+
+
+@app.route("/api/admin/translate-assessment", methods=["POST"])
+@view_admin_required
+def api_admin_translate_assessment():
+    """Auto-draft translations for EVERY question in an assessment into all four
+    languages (Tamil/Telugu/Hindi/Kannada). Fills only the EMPTY language slots
+    by default so a trainer's hand-edited text is never overwritten; pass
+    overwrite=true to redo everything. Saves as status 'draft' — a human still
+    reviews and approves before learners see it."""
+    d = request.get_json(force=True)
+    aid = d.get("assessment_id") or d.get("id")
+    overwrite = bool(d.get("overwrite"))
+    only_qid = d.get("question_id")  # optional: translate just one question
+    if not aid:
+        return jsonify(ok=False, msg="assessment_id required."), 400
+    db = get_db()
+
+    if only_qid:
+        qs = db.execute("SELECT * FROM questions WHERE id=? AND assessment_id=?",
+                        (only_qid, aid)).fetchall()
+    else:
+        qs = db.execute("SELECT * FROM questions WHERE assessment_id=? ORDER BY id",
+                        (aid,)).fetchall()
+    if not qs:
+        return jsonify(ok=False, msg="No questions to translate."), 400
+
+    done = 0
+    failed = 0
+    for q in qs:
+        qk = q.keys()
+        for lang in ASSESS_LANG_ORDER:
+            tgt = ASSESS_LANGS[lang][1]
+            updates = {}
+            # question text
+            qcol = f"q_{lang}"
+            if (qcol in qk) and (overwrite or not (q[qcol] or "").strip()):
+                val = _mt_translate(q["question"], tgt)
+                if val:
+                    updates[qcol] = val
+                else:
+                    failed += 1
+            # each option that exists
+            for o in ("a", "b", "c", "d"):
+                src = q[f"opt_{o}"]
+                if not (src or "").strip():
+                    continue
+                ocol = f"opt_{o}_{lang}"
+                if (ocol in qk) and (overwrite or not (q[ocol] or "").strip()):
+                    val = _mt_translate(src, tgt)
+                    if val:
+                        updates[ocol] = val
+                    else:
+                        failed += 1
+            if updates:
+                sets = ", ".join(f"{c}=?" for c in updates)
+                db.execute(f"UPDATE questions SET {sets} WHERE id=?",
+                           list(updates.values()) + [q["id"]])
+                done += 1
+        # mark this question as having drafts (unless already approved)
+        cur_st = (q["tr_status"] if "tr_status" in qk else None) or "none"
+        if cur_st != "approved":
+            db.execute("UPDATE questions SET tr_status='draft' WHERE id=?", (q["id"],))
+    db.commit()
+    msg = f"Auto-draft complete for {len(qs)} question(s)."
+    if failed:
+        msg += (f" {failed} field(s) couldn't be auto-translated — open them and "
+                f"type/paste the text, then save. (Tip: add a GEMINI_API_KEY for "
+                f"reliable translation.)")
+    return jsonify(ok=True, msg=msg, questions=len(qs), filled=done, failed=failed)
+
+
+@app.route("/api/admin/save-question-translation", methods=["POST"])
+@view_admin_required
+def api_admin_save_question_translation():
+    """Save (or edit) the translated text of ONE question for ONE language.
+    Body: {question_id, lang, q, opt_a, opt_b, opt_c, opt_d}. Only the
+    translation columns are touched — the English original and the correct
+    answer are never changed here."""
+    d = request.get_json(force=True)
+    qid = d.get("question_id")
+    lang = (d.get("lang") or "").strip().lower()
+    if lang not in ASSESS_LANGS:
+        return jsonify(ok=False, msg="Unknown language."), 400
+    if not qid:
+        return jsonify(ok=False, msg="question_id required."), 400
+    db = get_db()
+    row = db.execute("SELECT id, tr_status FROM questions WHERE id=?", (qid,)).fetchone()
+    if not row:
+        return jsonify(ok=False, msg="Question not found."), 404
+
+    cols = {f"q_{lang}": (d.get("q") or "").strip()}
+    for o in ("a", "b", "c", "d"):
+        cols[f"opt_{o}_{lang}"] = (d.get(f"opt_{o}") or "").strip()
+    sets = ", ".join(f"{c}=?" for c in cols)
+    db.execute(f"UPDATE questions SET {sets} WHERE id=?",
+               list(cols.values()) + [qid])
+    # editing a translation puts the question back to 'draft' unless it was
+    # already approved (admin can re-approve from the UI).
+    st = (row["tr_status"] if "tr_status" in row.keys() else None) or "none"
+    if st == "none":
+        db.execute("UPDATE questions SET tr_status='draft' WHERE id=?", (qid,))
+    db.commit()
+    return jsonify(ok=True, msg="Translation saved.")
+
+
+@app.route("/api/admin/approve-translation", methods=["POST"])
+@view_admin_required
+def api_admin_approve_translation():
+    """Mark a question's translations as approved (so learners see them), or the
+    whole assessment at once. Body: {question_id} OR {assessment_id, all:true}.
+    Set unapprove=true to pull translations back to draft (hidden from learners)."""
+    d = request.get_json(force=True)
+    new_status = "draft" if d.get("unapprove") else "approved"
+    db = get_db()
+    if d.get("question_id"):
+        db.execute("UPDATE questions SET tr_status=? WHERE id=?",
+                   (new_status, d.get("question_id")))
+        db.commit()
+        return jsonify(ok=True, msg=("Translation approved." if new_status == "approved"
+                                     else "Approval removed."))
+    aid = d.get("assessment_id")
+    if not aid:
+        return jsonify(ok=False, msg="question_id or assessment_id required."), 400
+    # only touch questions that actually have some translation
+    db.execute(
+        "UPDATE questions SET tr_status=? WHERE assessment_id=? AND tr_status<>'none'",
+        (new_status, aid))
+    db.commit()
+    return jsonify(ok=True, msg=("All translations approved." if new_status == "approved"
+                                 else "Approvals removed."))
+
+
 @app.route("/api/admin/delete-question", methods=["POST"])
 @view_admin_required
 def api_admin_delete_question():
@@ -4554,21 +4788,78 @@ def api_start_assessment():
     if not qs:
         return jsonify(ok=False,
                        msg="This assessment has no questions yet. Please contact your admin / trainer — it isn't ready to take."), 400
-    _random.shuffle(qs)
-    take = qs[: a["num_questions"]]
+
+    # Which language did the learner pick? ('en' or ta/te/hi/kn). Only use a
+    # translation when it's APPROVED for that question; otherwise show English.
+    lang = (request.args.get("lang") or "en").strip().lower()
+    if lang not in ASSESS_LANGS:
+        lang = "en"
+
+    def _loc(q, base):
+        """Return the chosen-language text for a field ('question' or 'opt_a'
+        etc.), falling back to English if there's no approved translation."""
+        if lang == "en":
+            return q[base]
+        col = ("q_" + lang) if base == "question" else (base + "_" + lang)
+        try:
+            approved = ((q["tr_status"] if "tr_status" in q.keys() else "") == "approved")
+            val = q[col] if col in q.keys() else None
+        except Exception:
+            approved, val = False, None
+        if approved and (val or "").strip():
+            return val
+        return q[base]  # English fallback
+
+    # Which languages are actually ready (approved) for this assessment, so the
+    # learner's picker only offers languages that will really show up.
+    avail = set()
+    for q in qs:
+        if (q["tr_status"] if "tr_status" in q.keys() else "") != "approved":
+            continue
+        for lc in ASSESS_LANG_ORDER:
+            qcol = "q_" + lc
+            if (qcol in q.keys()) and (q[qcol] or "").strip():
+                avail.add(lc)
+    languages = [{"code": "en", "label": "English"}] + [
+        {"code": lc, "label": ASSESS_LANGS[lc][0]} for lc in ASSESS_LANG_ORDER if lc in avail]
+
+    # If the client passes a fixed list of question ids (e.g. the learner is
+    # switching language mid-exam), keep EXACTLY those questions in that order,
+    # so only the on-screen language changes — their answers stay lined up.
+    fixed = request.args.get("qids")
+    if fixed:
+        try:
+            want_ids = [int(x) for x in fixed.split(",") if x.strip()]
+        except ValueError:
+            want_ids = []
+        by_id = {q["id"]: q for q in qs}
+        take = [by_id[i] for i in want_ids if i in by_id]
+        if not take:                      # ids didn't match — fall back to normal
+            _random.shuffle(qs); take = qs[: a["num_questions"]]
+    else:
+        _random.shuffle(qs)
+        take = qs[: a["num_questions"]]
 
     out = []
     for q in take:
-        # build options list and shuffle, keeping track of which is correct
-        opts = [("A", q["opt_a"]), ("B", q["opt_b"])]
+        # build options list and shuffle, keeping track of which is correct.
+        # Only the DISPLAY text is localized; the original letter (_orig) that
+        # scoring uses is untouched, so scoring is identical in every language.
+        opts = [("A", _loc(q, "opt_a")), ("B", _loc(q, "opt_b"))]
         if q["opt_c"]:
-            opts.append(("C", q["opt_c"]))
+            opts.append(("C", _loc(q, "opt_c")))
         if q["opt_d"]:
-            opts.append(("D", q["opt_d"]))
-        _random.shuffle(opts)
+            opts.append(("D", _loc(q, "opt_d")))
+        # On a language switch (fixed qids) keep the SAME option order as the
+        # first time, so the learner's picks stay in the same slots — seed the
+        # shuffle from the question id. A fresh attempt shuffles randomly.
+        if fixed:
+            _random.Random(q["id"]).shuffle(opts)
+        else:
+            _random.shuffle(opts)
         out.append({
             "qid": q["id"],
-            "question": q["question"],
+            "question": _loc(q, "question"),
             # send shuffled options with NEW display letters, hide original correct
             "options": [{"key": chr(65 + idx), "text": text, "_orig": orig}
                         for idx, (orig, text) in enumerate(opts)]
@@ -4576,7 +4867,8 @@ def api_start_assessment():
 
     return jsonify(ok=True, assessment={
         "id": a["id"], "title": a["title"], "time_limit": a["time_limit"],
-        "pass_percent": a["pass_percent"], "total": len(out)
+        "pass_percent": a["pass_percent"], "total": len(out),
+        "lang": lang, "languages": languages
     }, questions=out)
 
 
@@ -4672,11 +4964,15 @@ def api_submit_assessment():
     # Wrapped so a transient database blip (e.g. the free-plan server was just
     # waking up) returns a clean "please try again" instead of a 500 error page
     # that the app can't read. Nothing is half-saved: on failure we roll back.
+    # which language the learner took the exam in (sent by the exam page)
+    _elang = (d.get("lang") or "en").strip().lower()
+    if _elang not in ASSESS_LANGS:
+        _elang = "en"
     try:
         cur = db.execute(
-            "INSERT INTO assessment_results (assessment_id,emp_id,score,total,percent,passed,taken_at,time_taken) "
-            "VALUES (?,?,?,?,?,?,?,?) RETURNING id",
-            (aid, u["emp_id"], score, total, percent, passed, now_iso, time_taken)
+            "INSERT INTO assessment_results (assessment_id,emp_id,score,total,percent,passed,taken_at,time_taken,exam_lang) "
+            "VALUES (?,?,?,?,?,?,?,?,?) RETURNING id",
+            (aid, u["emp_id"], score, total, percent, passed, now_iso, time_taken, _elang)
         )
         result_id = cur.fetchone()["id"]
 
