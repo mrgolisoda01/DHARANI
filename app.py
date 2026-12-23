@@ -3863,6 +3863,11 @@ ASSESS_LANGS = {
 ASSESS_LANG_ORDER = ["ta", "te", "hi", "kn"]
 
 
+# Holds the last reason a Gemini translation failed, so the self-test endpoint
+# can show the admin the real cause (bad key, API not enabled, quota, etc.).
+_MT_LAST_ERROR = ""
+
+
 def _mt_translate(text, target):
     """Translate one short string from English into `target` language code.
     Tries, in order:
@@ -3873,6 +3878,7 @@ def _mt_translate(text, target):
     Product/English terms that machine translation shouldn't change
     (BDE, BDM, GP, SKU...) usually survive because the models keep acronyms.
     """
+    global _MT_LAST_ERROR
     text = (text or "").strip()
     if not text:
         return ""
@@ -3911,16 +3917,26 @@ def _mt_translate(text, target):
                          timeout=25)
             if r.status_code == 200:
                 data = r.json()
-                out = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                try:
+                    out = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                except (KeyError, IndexError):
+                    out = ""
+                    _MT_LAST_ERROR = "Gemini returned 200 but no text: " + str(data)[:300]
                 if out:
+                    _MT_LAST_ERROR = ""
                     return out
-        except Exception:
-            pass
+            else:
+                # capture Google's actual rejection message (bad key, API off, quota)
+                _MT_LAST_ERROR = "Gemini HTTP %s: %s" % (r.status_code, r.text[:400])
+        except Exception as e:
+            _MT_LAST_ERROR = "Gemini request error: %s: %s" % (type(e).__name__, str(e)[:300])
         # A Gemini key IS set but the call failed or returned nothing. Do NOT
         # fall through to the Google endpoints below — those return PURE native
         # script, which is not the Tanglish/Hinglish style we want. Returning
         # empty makes it clear the key needs checking (admin can paste instead).
         return ""
+    else:
+        _MT_LAST_ERROR = "No GEMINI_API_KEY is set on the server."
 
     # 2) Google Cloud Translate v2 (if a key is configured)
     ckey = os.environ.get("GOOGLE_TRANSLATE_API_KEY", "").strip()
@@ -3947,6 +3963,27 @@ def _mt_translate(text, target):
     except Exception:
         pass
     return ""
+
+
+@app.route("/api/admin/translate-selftest", methods=["POST", "GET"])
+@view_admin_required
+def api_admin_translate_selftest():
+    """Run ONE sample translation and report exactly what happened — so an admin
+    can tell whether the GEMINI_API_KEY works, and see Google's real error if
+    it doesn't. Touches no data."""
+    global _MT_LAST_ERROR
+    _MT_LAST_ERROR = ""
+    sample = "What is the weekly review period specified in the training?"
+    out = _mt_translate(sample, "ta")
+    key_set = bool(os.environ.get("GEMINI_API_KEY", "").strip())
+    if out:
+        return jsonify(ok=True, working=True,
+                       msg="✓ Translation is working! Sample result:",
+                       sample_en=sample, sample_out=out, key_set=key_set)
+    return jsonify(ok=True, working=False,
+                   msg="✗ Translation did NOT work. Reason from Google:",
+                   sample_en=sample, reason=(_MT_LAST_ERROR or "Unknown (empty result)."),
+                   key_set=key_set)
 
 
 @app.route("/api/admin/translate-assessment", methods=["POST"])
