@@ -173,22 +173,57 @@ function trBadge(q){
   return '<span style="font-size:11px;background:#eef2f5;color:#777;border-radius:10px;padding:1px 8px">EN only</span>';
 }
 // Auto-draft EVERY question in this assessment into all 4 languages.
+// Small helper to show a status line inside the Regional-languages panel.
+function trStatus(html, color){
+  const el = document.getElementById("eaTrStatus");
+  if(el){ el.style.color = color || "#20516f"; el.innerHTML = html; }
+}
+
+// Check whether the translation key actually works — runs ONE sample and shows
+// the real result or the exact reason it failed.
+async function testTranslationKey(){
+  trStatus("⏳ Testing translation… please wait.", "#20516f");
+  let r;
+  try{ r = await (await fetch("/api/admin/translate-selftest", {method:"POST"})).json(); }
+  catch(e){ trStatus("✗ Could not reach the server.", "#b3261e"); return; }
+  if(r.working){
+    trStatus("✅ <b>Working!</b> &nbsp; EN: \""+escA(r.sample_en)+"\" &nbsp;→&nbsp; <b>"+escA(r.sample_out)+"</b><br><span style='color:#0a7d4f'>You can now Auto-draft all questions.</span>", "#0a7d4f");
+  } else {
+    trStatus("❌ <b>Not working.</b> Reason: <span style='color:#b3261e'>"+escA(r.reason||"unknown")+"</span>"+
+             (r.key_set?"":"<br><b>No GEMINI_API_KEY is set on the server.</b>"), "#b3261e");
+  }
+}
+
 async function autoDraftAll(){
   if(!EDIT_A) return;
-  if(!confirm("Auto-draft Tamil, Telugu, Hindi & Kannada for ALL "+EDIT_A_QS.length+" questions?\n\nThis fills only the EMPTY language boxes (your edited text is kept). It saves as DRAFT — nothing shows to learners until you Approve.\n\nThis can take a little while for a big question bank.")) return;
+  if(!confirm("Auto-draft Tamil, Telugu, Hindi & Kannada for ALL "+EDIT_A_QS.length+" questions?\n\nThis fills only the EMPTY language boxes (your edited text is kept). It saves as DRAFT — nothing shows to learners until you Approve.\n\nFor a big question bank this can take a few minutes. Please keep this page open until it says 'complete'.")) return;
   const btn = document.getElementById("eaAutoBtn");
-  if(btn){ btn.disabled=true; btn.textContent="⏳ Translating… please wait"; }
-  const r = await apiA("/api/admin/translate-assessment", {assessment_id: EDIT_A.id});
+  if(btn){ btn.disabled=true; btn.textContent="⏳ Translating… do not close"; }
+  trStatus("⏳ <b>Translating all questions…</b> this can take a few minutes for a big bank. Please keep this page open — it is still running, not finished yet.", "#9a6b00");
+  let r;
+  try{ r = await apiA("/api/admin/translate-assessment", {assessment_id: EDIT_A.id}); }
+  catch(e){ r = {ok:false, msg:"Network error during translation."}; }
   if(btn){ btn.disabled=false; btn.textContent="🌐 Auto-draft ALL languages"; }
-  if(r.ok){ toastA(r.msg||"Auto-draft done."); openEditAssess(EDIT_A.id); }
-  else toastA(r.msg||"Auto-draft failed.");
+  if(r.ok){
+    trStatus("✅ <b>Auto-draft complete.</b> "+escA(r.msg||"")+" &nbsp;Now review and click <b>Approve all</b>.", "#0a7d4f");
+    toastA(r.msg||"Auto-draft done.");
+    openEditAssess(EDIT_A.id);
+  } else {
+    trStatus("❌ <b>Auto-draft failed.</b> "+escA(r.msg||"")+" &nbsp;Click <b>Test translation</b> to see why.", "#b3261e");
+    toastA(r.msg||"Auto-draft failed.");
+  }
 }
-// Approve / unapprove ALL translations in this assessment.
+
+// Approve ALL translations in this assessment (every language, every question).
 async function approveAllTr(unapprove){
   if(!EDIT_A) return;
-  if(!unapprove && !confirm("Approve all translations in this assessment?\n\nApproved languages become selectable by learners on the exam.")) return;
+  if(!unapprove && !confirm("Approve ALL translations in this assessment?\n\nEvery translated language (Tamil, Telugu, Hindi, Kannada) in every question becomes selectable by learners on the exam.\n\nClick OK to approve everything.")) return;
+  trStatus(unapprove?"⏳ Removing approvals…":"⏳ Approving all…", "#20516f");
   const r = await apiA("/api/admin/approve-translation", {assessment_id: EDIT_A.id, all:true, unapprove: !!unapprove});
-  if(r.ok){ toastA(r.msg); openEditAssess(EDIT_A.id); } else toastA(r.msg||"Failed.");
+  if(r.ok){
+    trStatus((unapprove?"✅ Approvals removed.":"✅ <b>All translations approved.</b> Learners can now pick their language on this exam."), "#0a7d4f");
+    toastA(r.msg); openEditAssess(EDIT_A.id);
+  } else { trStatus("❌ "+escA(r.msg||"Failed."), "#b3261e"); toastA(r.msg||"Failed."); }
 }
 
 async function createAssessment(){
@@ -518,10 +553,12 @@ function renderEditScreen(){
         Learners can take this assessment in their own language. <b>1)</b> Auto-draft fills all languages (you can also open any question and type/paste your own). <b>2)</b> Review &amp; edit. <b>3)</b> Approve — only approved languages appear to learners. The questions, answers and scoring never change.
       </p>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn" style="background:#6b4ea8;color:#fff;border:none" onclick="testTranslationKey()">🔎 Test translation</button>
         <button id="eaAutoBtn" class="btn primary" onclick="autoDraftAll()">🌐 Auto-draft ALL languages</button>
         <button class="btn" style="background:#0a7d4f;color:#fff;border:none" onclick="approveAllTr(false)">✓ Approve all</button>
         <button class="btn" onclick="approveAllTr(true)">Unapprove all</button>
       </div>
+      <div id="eaTrStatus" style="font-size:12.5px;margin-top:10px;min-height:18px;line-height:1.5"></div>
       <p style="font-size:11px;color:var(--mg-muted);margin:10px 0 0">
         Tip: for the most reliable auto-translation of a large bank, an admin can add a <code>GEMINI_API_KEY</code> on the server. Without it, auto-draft still works but may occasionally skip a line — just open that question and paste the text.
       </p>
