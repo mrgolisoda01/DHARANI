@@ -3878,28 +3878,49 @@ def _mt_translate(text, target):
         return ""
     import requests as _rq
 
-    # 1) Gemini (preferred if a key is configured)
+    # 1) Gemini (preferred if a key is configured).
+    #    We ask for CODE-MIXED, ROMAN-SCRIPT output (Tanglish / Hinglish /
+    #    Tenglish / Kanglish) — the regional language written in English
+    #    letters, mixing in common English words — because that is how SAFC's
+    #    field staff actually read and speak. NOT pure native script.
     gkey = os.environ.get("GEMINI_API_KEY", "").strip()
     if gkey:
         try:
             lang_name = {"ta": "Tamil", "te": "Telugu", "hi": "Hindi",
                          "kn": "Kannada"}.get(target, target)
+            example = {
+                "ta": "EN: What is the weekly review period? -> Weekly review period enna?",
+                "te": "EN: What is the weekly review period? -> Weekly review period enti?",
+                "hi": "EN: What is the weekly review period? -> Weekly review period kya hai?",
+                "kn": "EN: What is the weekly review period? -> Weekly review period yenu?",
+            }.get(target, "")
             url = ("https://generativelanguage.googleapis.com/v1beta/models/"
                    "gemini-1.5-flash:generateContent?key=" + gkey)
             prompt = (
-                f"Translate the following business-training text into {lang_name}. "
-                f"Keep brand names, product names and English acronyms "
-                f"(like BDE, BDM, GP, SKU, FM) exactly as they are. "
-                f"Return ONLY the translation, with no quotes or notes.\n\n" + text)
-            r = _rq.post(url, json={"contents": [{"parts": [{"text": prompt}]}]},
-                         timeout=20)
+                f"Rewrite the following business-training text in casual spoken "
+                f"{lang_name} written in ENGLISH LETTERS (Roman script), the way "
+                f"field sales staff actually talk — a natural mix of {lang_name} and "
+                f"English words (like Tanglish / Hinglish). Do NOT use the native "
+                f"{lang_name} script. Keep common business and English words "
+                f"(weekly, review, route, outlet, target, BDE, BDM, GP, SKU, FM, "
+                f"invoice, sale) in English. Keep it simple and easy to understand. "
+                f"Return ONLY the rewritten line, no quotes, no notes.\n"
+                f"{example}\n\nText: " + text)
+            r = _rq.post(url, json={"contents": [{"parts": [{"text": prompt}]}],
+                                    "generationConfig": {"temperature": 0.3}},
+                         timeout=25)
             if r.status_code == 200:
                 data = r.json()
                 out = data["candidates"][0]["content"]["parts"][0]["text"].strip()
                 if out:
                     return out
         except Exception:
-            pass  # fall through to next method
+            pass
+        # A Gemini key IS set but the call failed or returned nothing. Do NOT
+        # fall through to the Google endpoints below — those return PURE native
+        # script, which is not the Tanglish/Hinglish style we want. Returning
+        # empty makes it clear the key needs checking (admin can paste instead).
+        return ""
 
     # 2) Google Cloud Translate v2 (if a key is configured)
     ckey = os.environ.get("GOOGLE_TRANSLATE_API_KEY", "").strip()
